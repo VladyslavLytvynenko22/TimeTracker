@@ -32,6 +32,8 @@ def default_machine_name():
 
 def _write_atomic(path, data, tmp_dir):
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.splitdrive(os.path.abspath(tmp_dir))[0].lower() != os.path.splitdrive(os.path.abspath(path))[0].lower():
+        tmp_dir = os.path.dirname(path)
     os.makedirs(tmp_dir, exist_ok=True)
     tmp = os.path.join(tmp_dir, "%s.%d.tmp" % (os.path.basename(path), os.getpid()))
     with open(tmp, "wb") as f:
