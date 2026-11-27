@@ -95,6 +95,30 @@ segment or window as plain text and copies it to the clipboard, ready to paste i
 The Week and Month charts can be switched to "By category" (top 7 categories stacked, the rest as Other).
 "Export CSV" in the range bar downloads the current range as windows, per-day totals, or every segment.
 
+## Several computers
+
+Install TimeTracker on each computer from this repository and point all of them at one shared folder, such as a
+Google Drive folder (Settings → Sync between computers, or `.\install.ps1 -SyncDir "C:\path\to\folder"`).
+
+- Each computer keeps its own database in `data\` and writes its segments to `machines\<computer name>\events\`
+  in the shared folder, one gzipped JSON file per day, about once a minute. It reads the other computers' files
+  the same way. The database itself never lives in the synced folder.
+- All pages, totals, targets and notifications use the merged time of all computers. When two computers have
+  time at the same moment, the moment counts once: a computer in use beats one that is away, and otherwise the
+  most recent switch wins. So 9:00–12:00 on one computer and 11:00–13:00 on the other is 4 hours, not 5.
+- Rules, categories, window choices and the shared settings (day start, targets, work days, away timeout,
+  notifications) follow the latest change made on any computer. Port and sync folder stay per computer.
+- The Overview shows where the time came from once a range has more than one computer: a *Computers* card with
+  work, not work and away per computer, striped timeline blocks for the other computers, the computer in each
+  block's tooltip, and the computer names next to each Top windows row. The Log page, the Info text and the
+  segments CSV name the computer too.
+- A segment changed by hand on one computer shows that category everywhere, but can only be changed on the
+  computer that recorded it. Rules and window choices work on all of them.
+- Notifications are not shown on a computer that is away while another one is in use.
+- Each computer's folder carries a `machine.json` with its install id. A second computer with the same name gets
+  an error in Settings instead of overwriting the first one's files; give it another name there. Renaming a
+  computer moves its folder.
+
 ## Where things live
 
 | What | Where |

@@ -260,9 +260,22 @@ class Tracker(threading.Thread):
             return None
         return dict(cur)
 
+    def _used_elsewhere(self, now):
+        cur = self.cur
+        if cur and not cur["afk"]:
+            return False
+        try:
+            return self.db.remote_active_since(now - 300)
+        except Exception:
+            log.exception("checking other computers failed")
+            return False
+
     def _fire(self, key, title, body):
         self.notif_state["fired"].append(key)
         self.db.set_setting("notif_state", self.notif_state)
+        if self._used_elsewhere(time.time()):
+            log.info("not showing '%s' here: in use on another computer", title)
+            return
         self.notifier.send(title, body)
 
     def _weekly_summary(self, now):
@@ -287,7 +300,9 @@ class Tracker(threading.Thread):
         else:
             line = "%s worked, %s short of the %s target." % (fmt_minutes(work), fmt_minutes(target - work), fmt_minutes(target))
         self.db.set_setting("weekly_summary_sent", key)
-        top = [c for c in res["categories"] if c["kind"] == "work"][:3]
+        if self._used_elsewhere(now):
+            return
+        top =[c for c in res["categories"] if c["kind"] == "work"][:3]
         top_line = ""
         if top:
             top_line = " Top: " + ", ".join("%s %s" % (c["path"].split(" > ")[-1], fmt_minutes(c["seconds"])) for c in top) + "."

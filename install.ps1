@@ -1,4 +1,6 @@
 # Installs TimeTracker: adds a Startup shortcut (runs at Windows login) and starts it now.
+# -SyncDir "C:\Users\you\My Drive\Work\TimeTracker" also turns on sync with other computers through that folder.
+param([string]$SyncDir = "")
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $pythonw = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source
@@ -20,14 +22,24 @@ Write-Host "Startup shortcut created: $lnk"
 
 $running = Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe' OR Name = 'python.exe'" |
     Where-Object { $_.CommandLine -like "*TimeTracker\tracker.py*" }
+$trackerArgs = "`"$root\tracker.py`""
+if ($SyncDir) {
+    if (-not (Test-Path $SyncDir)) { throw "Sync folder not found: $SyncDir" }
+    $trackerArgs += " --sync-dir `"$SyncDir`""
+    if ($running) {
+        try { Invoke-RestMethod -Uri "http://127.0.0.1:48411/api/quit" -Method Post -TimeoutSec 5 | Out-Null }
+        catch { $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force } }
+        Start-Sleep -Seconds 3
+        $running = $null
+    }
+}
 if ($running) {
     Write-Host "TimeTracker is already running (PID $($running.ProcessId -join ', '))."
 } else {
-    Start-Process -FilePath $pythonw -ArgumentList "`"$root\tracker.py`"" -WorkingDirectory $root
+    Start-Process -FilePath $pythonw -ArgumentList $trackerArgs -WorkingDirectory $root
     Write-Host "TimeTracker started."
 }
 Start-Sleep -Seconds 2
 $port = 48411
-$settingsFile = Join-Path $root "data\tracker.db"
 Start-Process "http://127.0.0.1:$port/"
 Write-Host "Dashboard: http://127.0.0.1:$port/  (look for the blue clock icon in the tray)"

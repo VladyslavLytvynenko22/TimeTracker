@@ -15,6 +15,7 @@ from tt.tracker import Tracker
 from tt.notify import Notifier, register_aumid
 from tt.tray import Tray
 from tt.server import App, serve
+from tt.sync import Sync
 from tt import win
 
 
@@ -36,6 +37,10 @@ def main():
     setup_logging()
     log = logging.getLogger("tt")
     db = Database(os.path.join(DATA_DIR, "tracker.db"))
+    if "--sync-dir" in sys.argv:
+        i = sys.argv.index("--sync-dir")
+        if i + 1 < len(sys.argv):
+            db.set_setting("sync_dir", sys.argv[i + 1].strip().strip('"'))
     settings = db.get_settings()
     port = int(os.environ.get("TT_PORT") or settings.get("port", 48411))
     url = "http://127.0.0.1:%d/" % port
@@ -67,6 +72,13 @@ def main():
     tracker = Tracker(db, cat, notifier, tray if tray.hwnd else None)
     state["tracker"] = tracker
     app = App(db, cat, tracker, notifier, DATA_DIR, quit_app)
+
+    def config_imported():
+        cat.reload()
+        tracker.reload_settings()
+
+    sync = Sync(db, cat, DATA_DIR, config_imported)
+    app.sync = sync
     try:
         httpd = serve(app, port)
     except OSError as e:
@@ -76,6 +88,7 @@ def main():
         return 1
     state["httpd"] = httpd
     tracker.start()
+    sync.start()
     threading.Thread(target=httpd.serve_forever, name="http", daemon=True).start()
     log.info("TimeTracker running at %s", url)
     if "--open" in sys.argv:
@@ -90,6 +103,8 @@ def main():
     log.info("shutting down")
     tracker.stop()
     tracker.join(10)
+    sync.stop()
+    sync.join(30)
     httpd.shutdown()
     tray.stop()
     return 0

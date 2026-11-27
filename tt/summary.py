@@ -89,7 +89,7 @@ def _awake_pieces(r, s, e, active_span, day_start):
 
 def work_between(db, cat, start, end):
     total = 0.0
-    for r in db.events_overlapping(start, end):
+    for r in db.timeline(start, end):
         s = max(r["start"], start)
         e = min(r["end"], end)
         if e <= s:
@@ -110,7 +110,7 @@ def workday_count(first, last, workdays):
     return n
 
 
-def compute(db, cat, kind, d, day_start, target_min, workdays=(0, 1, 2, 3, 4), now=None):
+def compute(db, cat, kind, d, day_start, target_min, workdays=(0, 1, 2, 3, 4), now=None, machine=""):
     now = now or datetime.now().timestamp()
     first, last, start, end = range_bounds(kind, d, day_start)
     workdays = set(workdays)
@@ -120,7 +120,7 @@ def compute(db, cat, kind, d, day_start, target_min, workdays=(0, 1, 2, 3, 4), n
     targets = {"day": day_target, "week": week_target,
                "range": day_target * workday_count(first, last, workdays) if kind != "day" else day_target}
     week_work = work_between(db, cat, wk_start, wk_end) if kind == "day" else None
-    rows = db.events_overlapping(start, end)
+    rows = db.timeline(start, end)
     days = {}
     day_cats = {}
     cur = first
@@ -134,6 +134,7 @@ def compute(db, cat, kind, d, day_start, target_min, workdays=(0, 1, 2, 3, 4), n
     timeline = []
     tracked = 0.0
     sleep = 0.0
+    per_machine = {}
     active_span = _active_span(rows, start, end, day_start, now)
     for r in rows:
         rs = max(r["start"], start)
@@ -145,10 +146,13 @@ def compute(db, cat, kind, d, day_start, target_min, workdays=(0, 1, 2, 3, 4), n
         if not pieces:
             continue
         c, source = cat.categorize(r["app"], r["title"], r["afk"], r["id"], r.get("call"), r.get("url"))
+        mname = r.get("machine") or ""
+        pm = per_machine.setdefault(mname, {"work": 0.0, "nonwork": 0.0, "afk": 0.0})
         for s, e in pieces:
             dur = e - s
             tracked += dur
             totals[c.kind] += dur
+            pm[c.kind] += dur
             for dd, ss, ee in _split_by_day(s, e, day_start):
                 if dd in days:
                     days[dd][c.kind] += ee - ss
@@ -160,8 +164,11 @@ def compute(db, cat, kind, d, day_start, target_min, workdays=(0, 1, 2, 3, 4), n
             it = items.get(key)
             if it is None:
                 it = {"app": r["app"], "title": r["title"], "url": url, "seconds": 0.0, "count": 0,
-                      "category_id": c.id, "category": c.path, "kind": c.kind, "source": source, "first": s, "last": e}
+                      "category_id": c.id, "category": c.path, "kind": c.kind, "source": source, "first": s, "last": e,
+                      "machines": []}
                 items[key] = it
+            if (mname or machine) not in it["machines"]:
+                it["machines"].append(mname or machine)
             it["seconds"] += dur
             it["count"] += 1
             it["last"] = max(it["last"], e)
@@ -170,13 +177,14 @@ def compute(db, cat, kind, d, day_start, target_min, workdays=(0, 1, 2, 3, 4), n
                 it["source"] = "mixed"
             if kind == "day":
                 blk = timeline[-1] if timeline else None
-                if blk and blk["category_id"] == c.id and s - blk["end"] <= 2.0 and blk["app"] == r["app"]:
+                if blk and blk["category_id"] == c.id and s - blk["end"] <= 2.0 and blk["app"] == r["app"] and blk["machine"] == (mname or machine):
                     blk["end"] = e
                     blk["ids"].append(r["id"])
                     blk["titles"][r["title"]] = blk["titles"].get(r["title"], 0.0) + dur
                 else:
                     timeline.append({"start": s, "end": e, "category_id": c.id, "category": c.path, "kind": c.kind,
-                                     "color": c.color, "app": r["app"], "ids": [r["id"]], "titles": {r["title"]: dur}})
+                                     "color": c.color, "app": r["app"], "ids": [r["id"]], "titles": {r["title"]: dur},
+                                     "machine": mname or machine, "remote": bool(mname)})
     for blk in timeline:
         top = sorted(blk["titles"].items(), key=lambda kv: -kv[1])[:4]
         blk["titles"] = [{"title": t, "seconds": sec} for t, sec in top]
@@ -211,6 +219,8 @@ def compute(db, cat, kind, d, day_start, target_min, workdays=(0, 1, 2, 3, 4), n
         "items": item_list[:400],
         "item_count": len(item_list),
         "timeline": timeline,
+        "machines": sorted(({"name": k or machine, "local": not k, **v, "active": v["work"] + v["nonwork"]}
+                            for k, v in per_machine.items()), key=lambda m: (not m["local"], m["name"].lower())),
         "now": now,
     }
 
@@ -218,14 +228,15 @@ def compute(db, cat, kind, d, day_start, target_min, workdays=(0, 1, 2, 3, 4), n
 def segments(db, cat, kind, d, day_start):
     first, last, start, end = range_bounds(kind, d, day_start)
     out = []
-    for r in db.events_overlapping(start, end):
+    for r in db.timeline(start, end):
         s = max(r["start"], start)
         e = min(r["end"], end)
         if e <= s:
             continue
         c, source = cat.categorize(r["app"], r["title"], r["afk"], r["id"], r.get("call"), r.get("url"))
         out.append({"start": s, "end": e, "app": r["app"], "title": r["title"], "url": r.get("url") or "",
-                    "category": c.path, "kind": c.kind, "source": source, "call": bool(r.get("call"))})
+                    "category": c.path, "kind": c.kind, "source": source, "call": bool(r.get("call")),
+                    "machine": r.get("machine") or ""})
     return out
 
 
@@ -234,7 +245,7 @@ def work_seconds_today(db, cat, day_start, now=None):
     d = logical_date(now, day_start)
     start, end = day_bounds(d, day_start)
     total = 0.0
-    for r in db.events_overlapping(start, end):
+    for r in db.timeline(start, end):
         s = max(r["start"], start)
         e = min(r["end"], min(end, now))
         if e <= s:

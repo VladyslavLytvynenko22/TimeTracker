@@ -12,7 +12,8 @@ from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import summary as summ
-from .db import KIND_COLORS, PROTECTED_CATEGORIES
+from .db import KIND_COLORS, PROTECTED_CATEGORIES, SHARED_SETTINGS
+from .sync import NAME_RX as SYNC_NAME_RX, default_machine_name
 
 log = logging.getLogger("tt.server")
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
@@ -34,9 +35,20 @@ class App:
         self.data_dir = data_dir
         self.on_quit = on_quit
         self.started = time.time()
+        self.sync = None
 
-    def changed(self):
+    def changed(self, config=True):
+        if config:
+            self.db.set_setting("config_updated_at", time.time())
+            if self.sync:
+                self.sync.kick()
         self.cat.reload()
+
+    def machine(self):
+        return self.sync.machine() if self.sync else ""
+
+    def sync_info(self):
+        return self.sync.info() if self.sync else {"enabled": False, "machines": []}
 
     def settings(self):
         return self.db.get_settings()
@@ -55,6 +67,7 @@ class App:
             "since": cur["start"] if cur else None, "category": c.path, "kind": c.kind, "source": source,
             "today": day.isoformat(), "work_today": work, "target_minutes": s["work_target_min"],
             "uptime": time.time() - self.started, "broken_rules": self.cat.broken, "data_dir": self.data_dir,
+            "machine": self.machine(),
         }
 
     def summary(self, q):
@@ -70,7 +83,8 @@ class App:
                 raise ApiError("bad date")
         else:
             d = summ.logical_date(time.time(), s["day_start"])
-        return summ.compute(self.db, self.cat, kind, d, s["day_start"], s["work_target_min"], s.get("workdays", [0, 1, 2, 3, 4]))
+        return summ.compute(self.db, self.cat, kind, d, s["day_start"], s["work_target_min"], s.get("workdays", [0, 1, 2, 3, 4]),
+                            machine=self.machine())
 
     def _range_args(self, q):
         s = self.settings()
@@ -99,10 +113,12 @@ class App:
                 wr.writerow([day["date"], hms(day["work"]), hms(day["nonwork"]), hms(day["afk"]),
                              round(day["work"] / 3600, 2), round(day["nonwork"] / 3600, 2), round(day["afk"] / 3600, 2), top])
         elif mode == "segments":
-            wr.writerow(["start", "end", "duration", "seconds", "app", "title", "url", "category", "kind", "set_by", "on_call"])
+            wr.writerow(["start", "end", "duration", "seconds", "app", "title", "url", "category", "kind", "set_by", "on_call", "computer"])
+            me = self.machine()
             for sg in summ.segments(self.db, self.cat, kind, d, s["day_start"]):
                 wr.writerow([fmt_ts(sg["start"]), fmt_ts(sg["end"]), hms(sg["end"] - sg["start"]), int(sg["end"] - sg["start"]),
-                             sg["app"], sg["title"], sg["url"], sg["category"], sg["kind"], sg["source"], "yes" if sg["call"] else ""])
+                             sg["app"], sg["title"], sg["url"], sg["category"], sg["kind"], sg["source"], "yes" if sg["call"] else "",
+                             sg["machine"] or me])
         else:
             res = summ.compute(self.db, self.cat, kind, d, s["day_start"], s["work_target_min"], s.get("workdays", [0, 1, 2, 3, 4]))
             wr.writerow(["app", "title", "url", "category", "kind", "duration", "seconds", "segments", "first_seen", "last_seen", "set_by"])
@@ -121,14 +137,16 @@ class App:
         app = q.get("app", "")
         title = q.get("title")
         url = q.get("url")
-        rows = self.db.events_overlapping(start, end)
+        rows = self.db.timeline(start, end)
+        me = self.machine()
         out = []
         for r in rows:
             if r["app"] != app or (title is not None and r["title"] != title) or (url is not None and (r.get("url") or "") != url):
                 continue
             c, source = self.cat.categorize(r["app"], r["title"], r["afk"], r["id"], r.get("call"), r.get("url"))
             out.append({"id": r["id"], "start": max(r["start"], start), "end": min(r["end"], end), "title": r["title"],
-                        "url": r.get("url") or "", "category_id": c.id, "category": c.path, "kind": c.kind, "source": source})
+                        "url": r.get("url") or "", "category_id": c.id, "category": c.path, "kind": c.kind, "source": source,
+                        "machine": r.get("machine") or me, "remote": bool(r.get("machine"))})
         return out[:2000]
 
     def log(self, q):
@@ -139,12 +157,14 @@ class App:
         cur = self.tracker.current_event()
         now = time.time()
         out = []
-        for r in self.db.recent_events(limit):
+        me = self.machine()
+        for r in self.db.recent_all(limit):
             c, source = self.cat.categorize(r["app"], r["title"], r["afk"], r["id"], r.get("call"), r.get("url"))
-            live = bool(cur and cur["id"] == r["id"])
+            live = bool(cur and not r["machine"] and cur["id"] == r["id"])
             out.append({"id": r["id"], "start": r["start"], "end": now if live else r["end"], "app": r["app"], "title": r["title"],
                         "url": r.get("url") or "", "afk": bool(r["afk"]), "call": bool(r.get("call")), "live": live,
-                        "category_id": c.id, "category": c.path, "kind": c.kind, "color": c.color, "source": source})
+                        "category_id": c.id, "category": c.path, "kind": c.kind, "color": c.color, "source": source,
+                        "machine": r["machine"] or me, "remote": bool(r["machine"])})
         return {"now": now, "events": out}
 
     def save_category(self, body):
@@ -268,7 +288,16 @@ class App:
         return {"ok": True}
 
     def save_event_override(self, body):
-        ids = [int(i) for i in body.get("ids") or []]
+        ids = []
+        remote = 0
+        for i in body.get("ids") or []:
+            if isinstance(i, int) or (isinstance(i, str) and i.isdigit()):
+                ids.append(int(i))
+            else:
+                remote += 1
+        if remote and not ids:
+            raise ApiError("These segments were recorded on another computer. Change them there, or use a rule or a "
+                           "window choice in Review, which apply on both computers.")
         cid = body.get("category_id")
         with self.db.lock:
             for eid in ids:
@@ -277,11 +306,23 @@ class App:
                 else:
                     self.db.execute("INSERT INTO event_overrides(event_id, category_id) VALUES(?,?) "
                                     "ON CONFLICT(event_id) DO UPDATE SET category_id=excluded.category_id", (eid, cid))
-        self.changed()
-        return {"ok": True}
+        self.changed(config=False)
+        if self.sync:
+            self.sync.kick()
+        return {"ok": True, "skipped_remote": remote}
 
     def save_settings(self, body):
         s = self.settings()
+        if "machine_name" in body:
+            name = str(body["machine_name"] or "").strip()
+            if name and not SYNC_NAME_RX.match(name):
+                raise ApiError("computer name: letters, digits, spaces, dots, dashes, up to 40 characters")
+            self.db.set_setting("machine_name", name)
+        if "sync_dir" in body:
+            folder = str(body["sync_dir"] or "").strip().strip('"')
+            if folder and not os.path.isdir(folder):
+                raise ApiError("sync folder not found: %s" % folder)
+            self.db.set_setting("sync_dir", folder)
         if "day_start" in body:
             v = str(body["day_start"])
             if not re.fullmatch(r"\d{1,2}:\d{2}", v):
@@ -343,7 +384,9 @@ class App:
                 n["before_end_min"] = sorted({int(x) for x in vals if int(x) > 0}, reverse=True)
             self.db.set_setting("notifications", n)
         self.tracker.reload_settings()
-        self.changed()
+        self.changed(config=any(k in body for k in SHARED_SETTINGS))
+        if self.sync:
+            self.sync.kick()
         return self.settings()
 
     def import_aw(self, body):
@@ -455,7 +498,10 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/overrides":
                 return self._json(app.db.overrides())
             if p == "/api/settings":
-                return self._json({**app.settings(), "data_dir": app.data_dir})
+                return self._json({**app.settings(), "data_dir": app.data_dir, "machine_name": app.db.get_kv("machine_name", "") or "",
+                                   "default_machine": default_machine_name(), "sync_dir": app.db.get_kv("sync_dir", "") or ""})
+            if p == "/api/sync":
+                return self._json(app.sync_info())
             if p.startswith("/api/"):
                 raise ApiError("not found", 404)
             return self._static(p)

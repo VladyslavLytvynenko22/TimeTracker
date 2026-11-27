@@ -40,6 +40,10 @@ class Categorizer:
             rules.append((rx, r["category_id"], r["id"]))
         overrides = {(o["app"], o["title"]): o["category_id"] for o in self.db.overrides()}
         event_overrides = {o["event_id"]: o["category_id"] for o in self.db.event_overrides()}
+        by_path = {c.path: c.id for c in cats.values()}
+        for o in self.db.remote_overrides():
+            if o["override"] in by_path:
+                event_overrides[o["id"]] = by_path[o["override"]]
         uncategorized = next((c for c in cats.values() if c.path == "Uncategorized"), None)
         afk = next((c for c in cats.values() if c.path == "AFK"), None)
         call_path = self.db.get_kv("calls_category", "Work > Chat & Calls") or ""

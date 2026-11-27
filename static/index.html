@@ -83,6 +83,11 @@
     <div id="columns-wrap" hidden><svg id="columns" role="img" aria-label="Hours per day"></svg><div class="chart-legend" id="chart-legend" hidden></div></div>
   </section>
 
+  <section class="card" id="machines-card" hidden>
+    <div class="card-head"><h2>Computers</h2><span class="hint">Time spent at the same moment on two computers counts once, for the one in use</span></div>
+    <div class="machine-list" id="machine-list"></div>
+  </section>
+
   <section class="two-col">
     <div class="card">
       <div class="card-head"><h2>Categories</h2><span class="hint">Share of tracked time</span></div>
@@ -199,6 +204,11 @@
     <div class="field check"><label><input id="s-n-over" type="checkbox"> Remind me about overtime every</label><div class="unit"><input id="s-n-over-every" type="number" min="1" max="600" class="short"><span>minutes of extra work</span></div></div>
     <div class="field check"><label><input id="s-w-enabled" type="checkbox"> Weekly summary on</label><div class="unit"><select id="s-w-day"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select><span>at</span><input id="s-w-time" type="time" step="60"></div><span class="hint" style="padding-left:26px">Hours worked this week against the week target, plus not-work time.</span></div>
     <div class="field"><label></label><button type="button" class="ghost" id="test-notify">Send a test notification</button></div>
+
+    <div class="card-head"><h2>Sync between computers</h2></div>
+    <div class="field"><label for="s-sync-dir">Sync folder</label><input id="s-sync-dir" type="text" placeholder="C:\Users\you\My Drive\Work\TimeTracker" spellcheck="false"><span class="hint">A folder every computer can see, such as one in Google Drive. Each computer writes its own time there and reads the others, so work time is added up across computers and an hour on two computers at once counts once. Rules, categories and the settings above follow the latest change on any computer. Leave empty to keep this computer on its own.</span></div>
+    <div class="field"><label for="s-machine">This computer</label><input id="s-machine" type="text" maxlength="40" spellcheck="false"><span class="hint" id="s-machine-hint"></span></div>
+    <div class="field"><label>Status</label><div id="sync-status" class="hint"></div></div>
 
     <div class="card-head"><h2>App</h2></div>
     <div class="field"><label for="s-port">Port</label><div class="unit"><input id="s-port" type="number" min="1024" max="65535"><span>takes effect after restart</span></div></div>

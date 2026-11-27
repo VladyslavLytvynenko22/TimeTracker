@@ -2,6 +2,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 
 DEFAULT_SETTINGS = {
     "day_start": "04:00",
@@ -128,7 +129,66 @@ CREATE TABLE IF NOT EXISTS settings(
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS remote_events(
+    machine TEXT NOT NULL,
+    id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    start REAL NOT NULL,
+    end REAL NOT NULL,
+    app TEXT NOT NULL,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL DEFAULT '',
+    afk INTEGER NOT NULL DEFAULT 0,
+    call INTEGER NOT NULL DEFAULT 0,
+    override TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(machine, id)
+);
+CREATE INDEX IF NOT EXISTS ix_remote_events_start ON remote_events(start);
+CREATE INDEX IF NOT EXISTS ix_remote_events_end ON remote_events(end);
+CREATE INDEX IF NOT EXISTS ix_remote_events_day ON remote_events(machine, day);
+CREATE TABLE IF NOT EXISTS remote_files(
+    path TEXT PRIMARY KEY,
+    mtime INTEGER NOT NULL,
+    size INTEGER NOT NULL
+);
 """
+
+SHARED_SETTINGS = ("day_start", "afk_timeout_min", "work_target_min", "workdays", "private_windows", "media_keeps_active",
+                   "calls_category", "weekly_summary", "notifications")
+
+
+def _winner_key(row):
+    return (0 if row["afk"] else 1, row["start"], 1 if not row["machine"] else 0)
+
+
+def merge_timelines(rows):
+    points = []
+    for i, r in enumerate(rows):
+        if r["end"] > r["start"]:
+            points.append((r["start"], 1, i))
+            points.append((r["end"], 0, i))
+    points.sort()
+    active = set()
+    out = []
+    prev = None
+    for t, is_start, i in points:
+        if prev is not None and t > prev and active:
+            w = max(active, key=lambda k: _winner_key(rows[k]))
+            last = out[-1] if out else None
+            if last is not None and last["_i"] == w and last["end"] == prev:
+                last["end"] = t
+            else:
+                piece = dict(rows[w])
+                piece["start"], piece["end"], piece["_i"] = prev, t, w
+                out.append(piece)
+        if is_start:
+            active.add(i)
+        else:
+            active.discard(i)
+        prev = t
+    for p in out:
+        del p["_i"]
+    return out
 
 
 class Database:
@@ -157,7 +217,11 @@ class Database:
 
     def _seed(self):
         with self.lock:
-            if self.conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0] == 0:
+            fresh = self.conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0] == 0
+            if not self.conn.execute("SELECT 1 FROM settings WHERE key='config_updated_at'").fetchone():
+                self.conn.execute("INSERT INTO settings(key, value) VALUES('config_updated_at', ?)",
+                                  (json.dumps(0 if fresh else time.time()),))
+            if fresh:
                 prio = 0
                 for path, kind, color, patterns in DEFAULT_CATEGORIES:
                     row = self.conn.execute("SELECT id FROM categories WHERE path=?", (path,)).fetchone()
@@ -193,6 +257,8 @@ class Database:
         rows = self.query("SELECT key, value FROM settings")
         s = json.loads(json.dumps(DEFAULT_SETTINGS))
         for r in rows:
+            if r["key"].startswith("sync_"):
+                continue
             try:
                 v = json.loads(r["value"])
             except ValueError:
@@ -236,9 +302,39 @@ class Database:
             "SELECT id, start, end, app, title, afk, call, url FROM events WHERE end > ? AND start < ? ORDER BY start",
             (start, end))
 
+    def remote_events_overlapping(self, start, end):
+        return self.query(
+            "SELECT machine || ':' || id AS id, machine, start, end, app, title, afk, call, url FROM remote_events "
+            "WHERE end > ? AND start < ? ORDER BY start", (start, end))
+
+    def timeline(self, start, end):
+        rows = self.events_overlapping(start, end)
+        for r in rows:
+            r["machine"] = ""
+        remote = self.remote_events_overlapping(start, end)
+        if not remote:
+            return rows
+        return merge_timelines(rows + remote)
+
     def recent_events(self, limit):
         return self.query(
             "SELECT id, start, end, app, title, afk, call, url FROM events ORDER BY start DESC LIMIT ?", (limit,))
+
+    def recent_all(self, limit):
+        rows = self.recent_events(limit)
+        for r in rows:
+            r["machine"] = ""
+        rows += self.query(
+            "SELECT machine || ':' || id AS id, machine, start, end, app, title, afk, call, url FROM remote_events "
+            "ORDER BY start DESC LIMIT ?", (limit,))
+        rows.sort(key=lambda r: -r["start"])
+        return rows[:limit]
+
+    def remote_overrides(self):
+        return self.query("SELECT machine || ':' || id AS id, override FROM remote_events WHERE override != ''")
+
+    def remote_active_since(self, t):
+        return bool(self.query("SELECT 1 FROM remote_events WHERE afk=0 AND end >= ? LIMIT 1", (t,)))
 
     def insert_event(self, start, end, app, title, afk, call=False, url=""):
         with self.lock:

@@ -290,3 +290,17 @@ dialog .err { color: var(--over); font-size: 13px; margin-right: auto; }
 @media (prefers-reduced-motion: reduce) {
   .meter-fill { transition: none; }
 }
+#log-table td.app small.host { display: block; color: var(--accent); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+#s-sync-dir { width: 100%; }
+.tape .blk.remote { background-image: repeating-linear-gradient(135deg, rgba(0, 0, 0, 0.38) 0 3px, transparent 3px 7px); }
+.machine-list { display: flex; flex-direction: column; gap: 10px; }
+.machine-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; }
+.machine-row .name { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.machine-row .name small { color: var(--muted); }
+.machine-row .stripe { width: 14px; height: 10px; border-radius: 2px; flex: none; background: var(--work) repeating-linear-gradient(135deg, rgba(0, 0, 0, 0.38) 0 3px, transparent 3px 7px); }
+.machine-row .val { font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
+.machine-row .val b { color: var(--ink); font-weight: 600; }
+.machine-row .bar.stack { grid-column: 1 / -1; display: flex; gap: 2px; height: 6px; }
+.machine-row .bar.stack i { display: block; height: 100%; border-radius: 2px; }
+.item-row .host { color: var(--accent); font-size: 12px; }
+@media (max-width: 640px) { .machine-row { grid-template-columns: 1fr; } .machine-row .val { white-space: normal; } }

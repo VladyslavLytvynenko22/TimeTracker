@@ -209,9 +209,27 @@
     $("#exp-days").href = `/api/export.csv?${exp}&mode=days`;
     $("#exp-segments").href = `/api/export.csv?${exp}&mode=segments`;
     if (isDay) renderTape(); else renderColumns();
+    renderMachines();
     renderCategories();
     renderTopItems();
     renderFilterBar();
+  }
+
+  const multiMachine = () => !!(state.summary && state.summary.machines && state.summary.machines.length > 1);
+  function renderMachines() {
+    const s = state.summary, card = $("#machines-card");
+    if (!multiMachine()) { card.hidden = true; return; }
+    card.hidden = false;
+    const max = Math.max(1, ...s.machines.map(m => m.work + m.nonwork + m.afk));
+    $("#machine-list").innerHTML = s.machines.map(m => {
+      const total = m.work + m.nonwork + m.afk;
+      const w = x => (x / max * 100) + "%";
+      return `<div class="machine-row">
+        <div class="name">${m.local ? "" : `<span class="stripe" title="Striped on the timeline"></span>`}${esc(m.name)}${m.local ? ` <small>this computer</small>` : ""}</div>
+        <div class="val"><b>${fmt(m.work)}</b> work · ${fmt(m.nonwork)} not work · ${fmt(m.afk)} away</div>
+        <div class="bar stack" title="${fmt(total)} tracked on ${esc(m.name)}"><i style="width:${w(m.work)};background:var(--work)"></i><i style="width:${w(m.nonwork)};background:var(--nonwork)"></i><i style="width:${w(m.afk)};background:var(--afk)"></i></div>
+      </div>`;
+    }).join("");
   }
 
   const catFilter = new Set();
@@ -264,10 +282,10 @@
     track.className = "track";
     s.timeline.forEach((b, i) => {
       const el = document.createElement("div");
-      el.className = "blk " + b.kind + (catMatch(b.category) ? "" : " dim");
+      el.className = "blk " + b.kind + (catMatch(b.category) ? "" : " dim") + (b.remote ? " remote" : "");
       el.style.left = ((b.start - start) / span * 100) + "%";
       el.style.width = Math.max(0.02, (b.end - b.start) / span * 100) + "%";
-      el.style.background = b.color;
+      el.style.backgroundColor = b.color;
       el.dataset.i = i;
       track.appendChild(el);
     });
@@ -311,9 +329,10 @@
     const btn = $("#zoom-reset");
     btn.hidden = !zoomed && zoom.mode === "fit";
     btn.textContent = zoom.mode === "fit" ? "Full day" : "Fit to activity";
-    $("#chart-hint").textContent = zoom.mode === "fit"
+    const others = multiMachine() ? state.summary.machines.filter(m => !m.local).map(m => m.name).join(", ") : "";
+    $("#chart-hint").textContent = (others ? `Striped: ${others} · ` : "") + (zoom.mode === "fit"
       ? "Showing the active part of the day · hover a block for details, click to change it, scroll to zoom"
-      : "Scroll to zoom, drag to pan, double-click to fit the activity";
+      : "Scroll to zoom, drag to pan, double-click to fit the activity");
   }
 
   function zoomAt(fraction, factor) {
@@ -331,6 +350,7 @@
   function blockTip(b) {
     let html = `<b>${esc(b.category)}</b><div class="r"><span>${esc(b.app)}</span><span>${fmt(b.seconds)}</span></div>
       <div class="r"><span>${clock(b.start)} – ${clock(b.end)}</span><span>${KIND_LABEL[b.kind]}</span></div>`;
+    if (multiMachine()) html += `<div class="r"><span>Computer</span><span>${esc(b.machine)}${b.remote ? "" : " (this one)"}</span></div>`;
     if (b.titles.length) html += "<hr>" + b.titles.map(t => `<div class="r"><span>${esc(t.title || "(no title)")}</span><span>${fmt(t.seconds)}</span></div>`).join("");
     return html;
   }
@@ -465,7 +485,7 @@
     el.innerHTML = items.map((it, i) => `
       <div class="item-row" data-i="${i}">
         <i style="background:${catColor(it.category_id, it.kind)}" title="${esc(it.category)}"></i>
-        <div class="t" title="${esc(it.title)}${it.url ? "\n" + esc(it.url) : ""}">${esc(it.title || "(no title)")} <span class="a">${esc(it.app)}</span>${it.url ? `<small class="url">${esc(it.url)}</small>` : ""}</div>
+        <div class="t" title="${esc(it.title)}${it.url ? "\n" + esc(it.url) : ""}">${esc(it.title || "(no title)")} <span class="a">${esc(it.app)}</span>${multiMachine() ? ` <span class="host">${esc((it.machines || []).join(", "))}</span>` : ""}${it.url ? `<small class="url">${esc(it.url)}</small>` : ""}</div>
         <div class="v">${fmt(it.seconds)}</div>
         <button class="tiny info" title="Show and copy everything about this window">Info</button>
       </div>`).join("");
@@ -662,8 +682,12 @@
       <div class="actions"><button type="button" class="ghost" id="b-rule">Rule for this app…</button><button type="button" class="ghost" id="b-reset">Back to rules</button><button type="button" class="ghost" id="b-cancel">Close</button><button type="button" class="primary" id="b-save">Apply to block</button></div>`);
     $("#b-cancel").onclick = closeModal;
     $("#b-rule").onclick = () => ruleModal({ pattern: "^" + escRe(b.app) + "$", category_id: b.category_id });
-    $("#b-reset").onclick = async () => { try { await api("/api/event-override", "POST", { ids: b.ids, category_id: null }); closeModal(); toast("Block follows the rules again"); await loadSummary(); } catch (e) { fail(e); } };
-    $("#b-save").onclick = async () => { try { await api("/api/event-override", "POST", { ids: b.ids, category_id: Number($("#b-cat").value) }); closeModal(); toast("Block changed"); await loadSummary(); } catch (e) { fail(e); } };
+    $("#b-reset").onclick = async () => { try { const r = await api("/api/event-override", "POST", { ids: b.ids, category_id: null }); closeModal(); toast(remoteNote(r, "Block follows the rules again")); await loadSummary(); } catch (e) { fail(e); } };
+    $("#b-save").onclick = async () => { try { const r = await api("/api/event-override", "POST", { ids: b.ids, category_id: Number($("#b-cat").value) }); closeModal(); toast(remoteNote(r, "Block changed")); await loadSummary(); } catch (e) { fail(e); } };
+  }
+
+  function remoteNote(r, msg) {
+    return r && r.skipped_remote ? `${msg}. ${r.skipped_remote} segment${r.skipped_remote === 1 ? " was" : "s were"} recorded on another computer and stayed as they were` : msg;
   }
 
   async function itemEventsModal(it) {
@@ -675,15 +699,16 @@
       <div class="preview" style="max-height:320px">${evs.map(e => `<div class="m" style="display:flex;gap:12px;align-items:center">
         <span style="flex:none;font-variant-numeric:tabular-nums">${fromIso(iso(new Date(e.start * 1000))).getDate() !== state.date.getDate() && state.range !== "day" ? iso(new Date(e.start * 1000)).slice(5) + " " : ""}${clock(e.start)} – ${clock(e.end)}</span>
         <span style="flex:none;color:var(--muted);font-variant-numeric:tabular-nums">${fmt(e.end - e.start)}</span>
-        <select class="ev-cat" data-id="${e.id}" style="flex:1;min-width:0;padding:2px 6px;font-size:12px">${catOptions(e.category_id)}</select>
+        ${e.remote ? `<span class="tag" style="flex:none" title="Recorded on another computer">${esc(e.machine)}</span>` : ""}
+        <select class="ev-cat" data-id="${e.id}" style="flex:1;min-width:0;padding:2px 6px;font-size:12px" ${e.remote ? "disabled title=\"Recorded on another computer: change it there\"" : ""}>${catOptions(e.category_id)}</select>
         ${e.source === "block" ? `<button class="tiny ev-reset" data-id="${e.id}" title="Back to rules">↺</button>` : ""}</div>`).join("")}</div>
       <div class="actions"><button type="button" class="ghost" id="e-close">Close</button></div>`);
     $("#e-close").onclick = () => { closeModal(); loadSummary(); };
     $$(".ev-cat", modalBody).forEach(sel => sel.onchange = async () => {
-      try { await api("/api/event-override", "POST", { ids: [Number(sel.dataset.id)], category_id: Number(sel.value) }); toast("Segment changed"); } catch (e) { fail(e); }
+      try { await api("/api/event-override", "POST", { ids: [sel.dataset.id], category_id: Number(sel.value) }); toast("Segment changed"); } catch (e) { fail(e); }
     });
     $$(".ev-reset", modalBody).forEach(btn => btn.onclick = async () => {
-      try { await api("/api/event-override", "POST", { ids: [Number(btn.dataset.id)], category_id: null }); toast("Segment follows the rules again"); itemEventsModal(it); } catch (e) { fail(e); }
+      try { await api("/api/event-override", "POST", { ids: [btn.dataset.id], category_id: null }); toast("Segment follows the rules again"); itemEventsModal(it); } catch (e) { fail(e); }
     });
   }
 
@@ -772,7 +797,24 @@
     $("#s-w-day").value = String(ws.weekday ?? 4);
     $("#s-w-time").value = ws.time || "18:00";
     $("#s-data-dir").textContent = s.data_dir;
+    $("#s-sync-dir").value = s.sync_dir || "";
+    $("#s-machine").value = s.machine_name || "";
+    $("#s-machine").placeholder = s.default_machine;
+    $("#s-machine-hint").textContent = `The name of this computer's folder inside the sync folder. Empty uses the Windows name, ${s.default_machine}.`;
+    renderSyncStatus().catch(() => {});
     if (state.status) $("#pause-btn").textContent = state.status.paused ? "Resume tracking" : "Pause tracking";
+  }
+
+  async function renderSyncStatus() {
+    const r = await api("/api/sync");
+    const box = $("#sync-status");
+    if (!r.enabled) { box.textContent = "Off. Only this computer's time is counted."; return; }
+    const ago = ts => ts ? `${dateTime(ts)}` : "not yet";
+    const lines = [`This computer writes to ${esc(r.dir)}\\machines\\${esc(r.machine)}, last at ${ago(r.last_export)}.`];
+    if (r.error) lines.push(`<span style="color:var(--over)">${esc(r.error)}</span>`);
+    if (!r.machines.length) lines.push("No other computer has written there yet.");
+    r.machines.forEach(m => lines.push(`<b>${esc(m.name)}</b>: ${m.segments.toLocaleString()} segments, last activity ${ago(m.last)}, last file change ${ago(m.file_changed)}.`));
+    box.innerHTML = lines.join("<br>");
   }
 
   async function saveSettings(e) {
@@ -785,6 +827,8 @@
         work_target_min: Number($("#s-target-h").value) * 60 + Number($("#s-target-m").value),
         workdays: $$("#s-workdays input:checked").map(cb => Number(cb.value)),
         port: Number($("#s-port").value),
+        sync_dir: $("#s-sync-dir").value.trim(),
+        machine_name: $("#s-machine").value.trim(),
         private_windows: $("#s-private").value,
         media_keeps_active: $("#s-media").checked,
         calls_category: $("#s-calls").checked ? $("#s-calls-cat").value : "",
@@ -798,6 +842,7 @@
       state.settings = s;
       msg.textContent = "Saved" + (s.port !== Number(location.port || 80) ? ". The new port applies after a restart." : ".");
       toast("Settings saved");
+      setTimeout(() => renderSyncStatus().catch(() => {}), 3000);
       state.summary = null;
       loadSummary();
     } catch (err) { msg.textContent = err.message; toast(err.message, true); }
@@ -841,6 +886,7 @@
       `Category: ${e.category} (${KIND_LABEL[e.kind] || e.kind}, id ${e.category_id})`,
       `Set by: ${describeSource(e.source)}`,
       `Away: ${yesNo(e.afk)}   On a call: ${yesNo(e.call)}`,
+      `Computer: ${e.machine || "this one"}${e.remote ? " (synced)" : ""}`,
     ];
     infoModal("Segment #" + e.id, lines.join("\n"));
   }
@@ -857,9 +903,10 @@
       `Set by: ${describeSource(it.source)}`,
       `Total: ${fmt(it.seconds)} (${Math.round(it.seconds)} s) in ${it.count} segment${it.count === 1 ? "" : "s"}`,
       `First seen: ${dateTime(it.first)}   Last seen: ${dateTime(it.last)}`,
+      `Computers: ${(it.machines || []).join(", ") || "this one"}`,
       `Segments (${evs.length}):`,
     ];
-    evs.slice(0, 200).forEach(e => lines.push(`  #${e.id}  ${dateTime(e.start)} – ${clockS(e.end)}  ${fmt(e.end - e.start)}  ${e.category}${e.source === "block" ? " (changed by hand)" : ""}`));
+    evs.slice(0, 200).forEach(e => lines.push(`  #${e.id}  ${dateTime(e.start)} – ${clockS(e.end)}  ${fmt(e.end - e.start)}  ${e.category}${e.source === "block" ? " (changed by hand)" : ""}${e.remote ? "  on " + e.machine : ""}`));
     if (evs.length > 200) lines.push(`  … ${evs.length - 200} more`);
     infoModal(it.title || it.app, lines.join("\n"));
   }
@@ -883,7 +930,7 @@
         <td class="num">${dayTag}${clockS(e.start)}</td>
         <td class="num">${e.live ? `<span class="now">now</span>` : clockS(e.end)}</td>
         <td class="num">${fmt(e.end - e.start)}</td>
-        <td class="app" title="${esc(e.app)}">${esc(e.app)}</td>
+        <td class="app" title="${esc(e.app)}${e.remote ? "\nRecorded on " + esc(e.machine) : ""}">${esc(e.app)}${e.remote ? `<small class="host">${esc(e.machine)}</small>` : ""}</td>
         <td class="title" title="${esc(e.title)}${e.url ? "\n" + esc(e.url) : ""}">${esc(e.title || "(no title)")}${e.url ? `<small class="url">${esc(e.url)}</small>` : ""}</td>
         <td class="cat"><span class="kind-dot" style="background:${e.color}"></span>${esc(e.category)}${e.call ? ` <span class="tag">on a call</span>` : ""}</td>
         <td class="src">${sourceTag(e.source)}</td>
@@ -1131,7 +1178,7 @@
     $("#log-body").addEventListener("click", e => {
       const btn = e.target.closest(".info"), tr = e.target.closest("tr");
       if (!btn || !tr || !state.log) return;
-      const ev = state.log.events.find(x => x.id === Number(tr.dataset.id));
+      const ev = state.log.events.find(x => String(x.id) === tr.dataset.id);
       if (ev) segmentInfo(ev);
     });
     $("#top-items").addEventListener("click", e => {
